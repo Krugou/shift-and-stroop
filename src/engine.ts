@@ -31,6 +31,8 @@ export interface Summary {
   congruentAccuracy: number | null;
   incongruentAccuracy: number | null;
   medianRt: number | null;
+  repeatRt: number | null;
+  switchRt: number | null;
   switchCost: number | null;
   bestStreak: number;
 }
@@ -125,6 +127,8 @@ export function summarize(trials: Answered[]): Summary {
     congruentAccuracy: accuracy(trials.filter((t) => t.congruent)),
     incongruentAccuracy: accuracy(trials.filter((t) => !t.congruent)),
     medianRt: rt(correct),
+    repeatRt,
+    switchRt,
     switchCost: switchRt !== null && repeatRt !== null ? switchRt - repeatRt : null,
     bestStreak,
   };

@@ -11,6 +11,7 @@ Vite + TypeScript with no runtime dependencies.
 
 - `src/engine.ts`: trial generation and scoring, free of DOM code. Tested in `src/engine.test.ts`.
 - `src/main.ts`: screens, game loop and input.
+- `src/visuals.ts`: icons, motion and result charts. All motion respects reduced-motion settings.
 - `src/i18n.ts`: all user-facing text, in English and Finnish. Add every new string to both languages.
 - `src/storage.ts`, `src/audio.ts`: `localStorage` and Web Audio.
 

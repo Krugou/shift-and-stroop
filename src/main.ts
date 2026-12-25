@@ -5,14 +5,17 @@ import {
   type Answered, type Length, type Mode, type Trial,
 } from './engine';
 import { locale, messages } from './i18n';
+import {
+  bindChart, COLORS, comparison, cuePill, enter, flyInto, icons, modeArt, pulse, shake, trialChart, turnCue,
+} from './visuals';
 import { addRun, clearHistory, loadHistory, loadSettings, saveSettings, type Run } from './storage';
 
 type Screen = 'menu' | 'countdown' | 'play' | 'paused' | 'results' | 'history';
 
 const COUNTDOWN_STEP = 650;
-const GAP_CORRECT = 160;
+const GAP_CORRECT = 200;
+const DEMO_STEP = 2600;
 const GAP_WRONG = 420;
-const COLORS = ['red', 'green', 'blue', 'yellow'];
 const FLIP_SYMBOLS = ['◆', '#'];
 const LETTERS = ['a', 's', 'd', 'f'];
 
@@ -35,6 +38,10 @@ let resumedAt = 0;
 let count = 3;
 let timer = 0;
 let frame = 0;
+
+// The looping example on the menu.
+let demoTimer = 0;
+let demoGenerator = new TrialGenerator(settings.mode);
 
 const t = () => messages[settings.language];
 const $ = <T extends HTMLElement>(selector: string) => app.querySelector<T>(selector);
@@ -81,7 +88,7 @@ const rulesHelp = () => {
   return `<dl class="rules">${[0, 1]
     .map((i) => `<div><dt>${
       stroop
-        ? `<span class="mini-bar rule-${i}"></span>${t().stroopRules[i]}`
+        ? cuePill(i, t().stroopRules[i])
         : `<span class="mini-symbol">${FLIP_SYMBOLS[i]}</span>${t().flipRules[i]}`
     }</dt><dd>${help[i]}</dd></div>`)
     .join('')}</dl>`;
@@ -93,36 +100,43 @@ const keysHelp = () => {
   return `<p class="keys">${t().keys} ${keys(['1', '2', '3', '4'].slice(0, n))} ${t().or} ${keys(LETTERS.slice(0, n).map((l) => l.toUpperCase()))}</p>`;
 };
 
-const menuView = () => `${header()}<main class="panel">
-  <h1>${t().tagline}</h1>
-  ${choices('mode', t().mode, ['stroop', 'flip'] as const, settings.mode)}
-  ${rulesHelp()}
+const modeCards = () =>
+  `<div class="modes" role="group" aria-label="${t().mode}">${(['stroop', 'flip'] as const)
+    .map((m) => `<button type="button" data-action="mode" data-value="${m}" aria-pressed="${m === settings.mode}">${modeArt(m, t().colors)}${t()[m]}</button>`)
+    .join('')}</div>`;
+
+const menuView = () => `${header()}<main class="menu">
+  <div class="demo ${settings.mode}" aria-hidden="true"><div class="cue"></div><div class="stage-mini"><div class="stimulus"></div></div>
+    <p><span class="why"></span><b class="solution"></b></p></div>
+  <div class="setup"><h1>${t().tagline}</h1>
+  <div class="sr-only">${rulesHelp()}</div>
+  ${modeCards()}
   ${choices('length', t().length, ['30s', '60s', '30t'] as const, settings.length)}
   <div class="actions">${button('start', t().start, 'primary')}${button('history', t().history)}</div>
-  ${keysHelp()}</main>`;
+  ${keysHelp()}</div></main>`;
 
 const countdownView = () => `<main class="panel center">
-  <p class="legend">${t().getReady}</p><div class="count" aria-live="assertive">${count}</div>${rulesHelp()}</main>`;
+  <p class="legend">${t().getReady}</p><div class="count" aria-live="assertive" data-count="${count}">${count}</div>${rulesHelp()}</main>`;
 
 const answers = () =>
   Array.from({ length: optionCount(settings.mode) }, (_, i) => {
     const face =
       settings.mode === 'stroop'
-        ? `<span class="swatch ${COLORS[i]}"></span><span>${t().colors[i]}</span>`
-        : `<span>${t().shapes[i]}</span><span class="second">${t().parity[i]}</span>`;
-    return `<button type="button" class="answer" data-answer="${i}"><kbd>${i + 1}</kbd>${face}</button>`;
+        ? `<span>${t().colors[i]}</span>`
+        : `<span class="half">${icons.shapes[i]}${t().shapes[i]}</span><span class="half">${icons.parity[i]}${t().parity[i]}</span>`;
+    return `<button type="button" class="answer ${settings.mode === 'stroop' ? COLORS[i] : ''}" data-answer="${i}"><kbd>${i + 1}</kbd>${face}</button>`;
   }).join('');
 
 const playView = () => `<div class="game ${settings.mode}">
   <div class="rule-bar"></div>
   <div class="hud">
-    <div><span class="legend">${trialLimit(settings.length) ? t().trial : t().time}</span><b id="progress"></b></div>
-    <div><span class="legend">${t().streak}</span><b id="streak">${streak}</b></div>
+    <div class="clock"><div class="dial"><b id="progress"></b></div><span class="legend">${trialLimit(settings.length) ? t().trial : t().time}</span></div>
+    <div class="streak"><span class="legend">${t().streak} <b id="streak"></b></span><div class="pips">${'<i></i>'.repeat(10)}</div></div>
     <div class="tools">${muteButton()}
       <button type="button" class="icon" data-action="pause" data-value="" aria-label="${t().pause}" title="${t().pause} (Esc)">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 6v12m7-12v12"/></svg></button></div>
   </div>
-  <main class="stage"><div id="cue"></div><div id="stimulus"></div></main>
+  <main class="stage"><div class="rings" aria-hidden="true">${'<i></i>'.repeat(6)}</div><div id="cue"></div><div id="stimulus"></div></main>
   <div class="answers">${answers()}</div></div>`;
 
 const pausedView = () => `<main class="panel center"><h1>${t().paused}</h1>${rulesHelp()}
@@ -135,15 +149,27 @@ const resultsView = () => {
   const r = lastRun;
   const body = r
     ? `<dl class="stats">
-        ${stat(t().congruent, percent(r.congruentAccuracy))}
-        ${stat(t().incongruent, percent(r.incongruentAccuracy))}
         ${stat(t().switchCost, ms(r.switchCost, true))}
-        ${stat(t().medianRt, ms(r.medianRt))}
         ${stat(t().bestStreak, String(r.bestStreak))}
-        ${stat(t().answered, `${r.trials} <small>(${percent(r.accuracy)})</small>`)}
-      </dl><p class="note">${t().switchCostHelp}</p>`
+        ${stat(t().answered, `${r.trials} <small>${percent(r.accuracy)}</small>`)}
+      </dl>
+      <div class="pair">
+        ${comparison(t().accuracy, [
+          { label: t().congruent, value: r.congruentAccuracy, text: percent(r.congruentAccuracy) },
+          { label: t().incongruent, value: r.incongruentAccuracy, text: percent(r.incongruentAccuracy), accent: true },
+        ], 1)}
+        ${comparison(t().speed, [
+          { label: t().sameRule, value: r.repeatRt, text: ms(r.repeatRt) },
+          { label: t().ruleChanged, value: r.switchRt, text: ms(r.switchRt), accent: true },
+        ], Math.max(r.repeatRt ?? 0, r.switchRt ?? 0))}
+      </div>
+      ${trialChart(answered, r.medianRt, ms, {
+        title: t().chartTitle, same: t().sameRule, changed: t().ruleChanged,
+        wrong: t().wrong, trial: t().trial, median: t().medianRt,
+      })}
+      <p class="note">${t().switchCostHelp}</p>`
     : `<p class="note">${t().noAnswers}</p>`;
-  return `${header()}<main class="panel">
+  return `${header()}<main class="panel results">
     <p class="legend">${t()[settings.mode]} · ${t()[settings.length]}</p><h1>${t().results}</h1>${body}
     <div class="actions">${button('start', t().again, 'primary')}${button('menu', t().menu)}${button('history', t().history)}</div></main>`;
 };
@@ -170,11 +196,14 @@ const views: Record<Screen, () => string> = {
 };
 
 function render() {
+  clearInterval(demoTimer);
   const focused = document.activeElement as HTMLElement | null;
   const { action, value } = focused?.dataset ?? {};
   document.documentElement.lang = settings.language;
   document.querySelector('meta[name="description"]')!.setAttribute('content', t().description);
   app.innerHTML = views[screen]();
+  if (screen === 'menu') startDemo();
+  if (screen === 'results') bindChart(app);
   // Keep keyboard focus where it was, or put it on the main action.
   const same = action ? $(`[data-action="${action}"][data-value="${value ?? ''}"]`) : null;
   (same ?? $('.primary'))?.focus({ preventScroll: true });
@@ -185,6 +214,37 @@ function show(next: Screen) {
   confirmingClear = false;
   (document.activeElement as HTMLElement | null)?.blur();
   render();
+}
+
+/** Paints a trial; the game and the menu example share it. */
+function paint(trial: Trial, cue: HTMLElement, stimulus: HTMLElement) {
+  if (settings.mode === 'stroop') {
+    cue.innerHTML = cuePill(trial.rule, t().stroopRules[trial.rule]);
+    stimulus.className = `stimulus ${COLORS[trial.a]}`;
+    stimulus.textContent = t().colors[trial.b];
+  } else {
+    cue.textContent = FLIP_SYMBOLS[trial.rule];
+    stimulus.className = `stimulus token ${trial.a === 0 ? 'circle' : 'square'}`;
+    stimulus.textContent = String(trial.digit);
+  }
+}
+
+function startDemo() {
+  demoGenerator = new TrialGenerator(settings.mode);
+  const step = () => {
+    let example: Trial;
+    // Only conflicting examples: they are the ones that explain the rule.
+    do example = demoGenerator.next();
+    while (example.congruent);
+    const stimulus = $('.demo .stimulus')!;
+    paint(example, $('.demo .cue')!, stimulus);
+    enter(stimulus);
+    const flip = example.rule === 0 ? t().shapes : t().parity;
+    $('.demo .solution')!.textContent = settings.mode === 'stroop' ? t().colors[example.answer] : flip[example.answer];
+    $('.demo .why')!.textContent = (settings.mode === 'stroop' ? t().stroopHelp : t().flipHelp)[example.rule];
+  };
+  step();
+  demoTimer = window.setInterval(step, DEMO_STEP);
 }
 
 /* ---------- game loop ---------- */
@@ -212,11 +272,13 @@ function beginCountdown() {
     count--;
     if (count > 0) {
       $('.count')!.textContent = String(count);
+      $('.count')!.dataset.count = String(count);
       sound.tick();
       timer = window.setTimeout(step, COUNTDOWN_STEP);
     } else {
       sound.go();
       show('play');
+      showStreak();
       resumedAt = performance.now();
       nextTrial();
       tick();
@@ -233,6 +295,7 @@ function tick() {
     const left = limit - elapsed();
     if (left <= 0) return finish();
     setText('#progress', String(Math.ceil(left / 1000)));
+    $('.dial')?.style.setProperty('--p', String(left / limit));
   }
   frame = requestAnimationFrame(tick);
 }
@@ -247,6 +310,7 @@ function nextTrial() {
   if (limit !== null) {
     if (answered.length >= limit) return finish();
     setText('#progress', `${answered.length + 1}/${limit}`);
+    $('.dial')!.style.setProperty('--p', String(1 - answered.length / limit));
   }
   trial = generator.next();
   const game = $('.game')!;
@@ -255,17 +319,19 @@ function nextTrial() {
   game.classList.remove('correct', 'wrong');
   app.querySelectorAll('.answer').forEach((el) => el.classList.remove('hit', 'miss'));
 
-  if (settings.mode === 'stroop') {
-    game.dataset.rule = String(trial.rule);
-    cue.textContent = t().stroopRules[trial.rule];
-    stimulus.className = COLORS[trial.a];
-    stimulus.textContent = t().colors[trial.b];
-  } else {
-    cue.textContent = FLIP_SYMBOLS[trial.rule];
-    stimulus.className = trial.a === 0 ? 'circle' : 'square';
-    stimulus.textContent = String(trial.digit);
-  }
+  if (settings.mode === 'stroop') game.dataset.rule = String(trial.rule);
+  paint(trial, cue, stimulus);
+  if (trial.switched && settings.mode === 'stroop') turnCue(cue);
+  enter(stimulus);
   shownAt = performance.now();
+}
+
+function showStreak() {
+  setText('#streak', String(streak));
+  const filled = streak && (streak % 10 || 10);
+  app.querySelectorAll('.pips i').forEach((el, i) => el.classList.toggle('on', i < filled));
+  // One more backdrop ring for every three in a row.
+  app.querySelectorAll('.rings i').forEach((el, i) => el.classList.toggle('on', streak >= (i + 1) * 3));
 }
 
 function answer(choice: number, at: number) {
@@ -279,12 +345,18 @@ function answer(choice: number, at: number) {
   });
   shownAt = 0;
   streak = correct ? streak + 1 : 0;
-  setText('#streak', String(streak));
+  showStreak();
   $('.game')!.classList.add(correct ? 'correct' : 'wrong');
-  $(`[data-answer="${trial.answer}"]`)!.classList.add('hit');
-  if (correct) sound.correct(streak);
+  const tile = $(`[data-answer="${trial.answer}"]`)!;
+  tile.classList.add('hit');
+  if (correct) {
+    flyInto($('#stimulus')!, tile, GAP_CORRECT);
+    pulse($('.rings')!, streak % 10 === 0);
+    sound.correct(streak);
+  }
   else {
     $(`[data-answer="${choice}"]`)!.classList.add('miss');
+    shake($('#stimulus')!);
     sound.wrong();
   }
   timer = window.setTimeout(nextTrial, correct ? GAP_CORRECT : GAP_WRONG);
